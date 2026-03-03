@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+  <meta name="theme-color" content="#F5A623"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="MoneyDash"/>
+  <link rel="manifest" href="manifest.json"/>
+  <link rel="apple-touch-icon" href="icons/icon-192.png"/>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600&family=Sora:wght@700;800&display=swap" rel="stylesheet"/>
+  <title>My Money Dashboard</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+    body { background:#0A0A0F; color:#E2E8F0; font-family:'DM Sans',sans-serif; overscroll-behavior:none; }
+    #root { min-height:100vh; min-height:100dvh; }
+    #install-banner { display:none; position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#F5A623; color:#0A0A0F; padding:14px 24px; border-radius:14px; font-weight:700; font-size:15px; box-shadow:0 8px 32px rgba(245,166,35,0.4); z-index:99999; cursor:pointer; white-space:nowrap; animation:slideUp 0.4s ease; border:none; font-family:'DM Sans',sans-serif; }
+    @keyframes slideUp { from{opacity:0;transform:translateX(-50%) translateY(20px)} to{opacity:1;transform:translateX(-50%) translateY(0)} }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <button id="install-banner" onclick="installApp()">📲 Tap to Install App</button>
+
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script>
+    // PWA install prompt
+    let deferredPrompt;
+    window.addEventListener('beforeinstallprompt', e => {
+      e.preventDefault();
+      deferredPrompt = e;
+      document.getElementById('install-banner').style.display = 'block';
+    });
+    window.addEventListener('appinstalled', () => {
+      document.getElementById('install-banner').style.display = 'none';
+    });
+    function installApp() {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        deferredPrompt.userChoice.then(() => {
+          deferredPrompt = null;
+          document.getElementById('install-banner').style.display = 'none';
+        });
+      }
+    }
+    // Service worker
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js');
+    }
+  </script>
+
+  <script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const SALARY = 163000;
+const PAYDAY = 25;
+const DECEMBER_DATE = new Date("2026-12-01");
+
+const baseBudget = [
+  { label:"Savings",        amount:15000, color:"#F5A623", icon:"🔒", note:"Piggyvest Safelock" },
+  { label:"Transport",      amount:30000, color:"#4ECDC4", icon:"🚌", note:"Load once, no top-up" },
+  { label:"Family",         amount:15000, color:"#E84393", icon:"👨‍👩‍👧", note:"Hard cap" },
+  { label:"Data & Airtime", amount:7000,  color:"#A78BFA", icon:"📱", note:"Buy upfront" },
+  { label:"Food & Personal",amount:25000, color:"#34D399", icon:"🍽️", note:"~₦830/day" },
+  { label:"Relationship",   amount:10000, color:"#F87171", icon:"❤️",  note:"All GF spending" },
+  { label:"Substances",     amount:10000, color:"#60A5FA", icon:"🍺", note:"Down from ₦15k" },
+  { label:"Debt Repayment", amount:40000, color:"#FB923C", icon:"💳", note:"App loans" },
+  { label:"Flex / Buffer",  amount:11000, color:"#94A3B8", icon:"🛡️", note:"Emergency only" },
+];
+
+const ICON_OPTIONS = ["🏠","🚗","💊","📚","🎮","🐕","💈","🛍️","✈️","🎵","🏋️","☕","🧴","👟","🎁","💡","🍕","📷","🎯","💼"];
+const COLOR_OPTIONS = ["#F5A623","#4ECDC4","#E84393","#A78BFA","#34D399","#F87171","#60A5FA","#FB923C","#94A3B8","#FBBF24","#818CF8","#2DD4BF"];
+
+function daysUntilPayday() {
+  const today = new Date(), day = today.getDate();
+  let next = new Date(today.getFullYear(), today.getMonth(), PAYDAY);
+  if (day >= PAYDAY) next = new Date(today.getFullYear(), today.getMonth()+1, PAYDAY);
+  return Math.ceil((next - today) / 86400000);
+}
+function daysUntilDecember() { return Math.ceil((DECEMBER_DATE - new Date()) / 86400000); }
+
+const CORE_SECTIONS = [
+  { id:"overview",  icon:"📊", label:"Overview" },
+  { id:"budget",    icon:"💰", label:"Budget" },
+  { id:"debt",      icon:"💳", label:"Debt" },
+  { id:"december",  icon:"🎄", label:"December" },
+];
+
+function App() {
+  const [activeTab, setActiveTab]       = useState("overview");
+  const [loaded, setLoaded]             = useState(false);
+  const [sideOpen, setSideOpen]         = useState(false);
+  const [debtCleared, setDebtCleared]   = useState(false);
+  const [debtHidden, setDebtHidden]     = useState(false);
+  const [confirmOpen, setConfirmOpen]   = useState(false);
+  const [emojis, setEmojis]             = useState([]);
+  const [ctxMenu, setCtxMenu]           = useState(null);
+  const [addModal, setAddModal]         = useState(false);
+  const [customSections, setCustomSections] = useState([]);
+  const [newSection, setNewSection]     = useState({ label:"", amount:"", icon:"🏠", color:"#4ECDC4", note:"" });
+  const [budgetOverrides, setBudgetOverrides] = useState({});
+  const [expandedItem, setExpandedItem] = useState(null);
+  const emojiId = useRef(0);
+
+  useEffect(() => { setTimeout(() => setLoaded(true), 100); }, []);
+  useEffect(() => {
+    const hide = (e) => { if (!e.target.closest(".ctx-menu")) setCtxMenu(null); };
+    window.addEventListener("click", hide);
+    return () => window.removeEventListener("click", hide);
+  }, []);
+
+  const getAmount = (key, def) => budgetOverrides[key] ?? def;
+  const adjustAmount = (key, delta, def) => {
+    const next = Math.max(0, (budgetOverrides[key] ?? def) + delta);
+    setBudgetOverrides(p => ({ ...p, [key]: next }));
+  };
+  const resetAmount = (key) => setBudgetOverrides(p => { const n={...p}; delete n[key]; return n; });
+
+  const handleHideDebt = () => { setDebtHidden(true); setCtxMenu(null); if (activeTab==="debt") setActiveTab("overview"); setSideOpen(false); };
+  const handleUnhideDebt = () => { setDebtHidden(false); setCtxMenu(null); };
+  const handleClearDebt = () => {
+    setDebtCleared(true); setDebtHidden(false); setConfirmOpen(false); setCtxMenu(null); setActiveTab("overview"); setSideOpen(false);
+    const icons = ["🎉","💪","🔥","✅","🙌","💰","🎊","⚡","🇳🇬","👑"];
+    setEmojis(Array.from({length:14},(_,i) => ({ id:emojiId.current++, emoji:icons[i%icons.length], left:`${8+Math.random()*84}%`, top:`${15+Math.random()*55}%`, delay:`${i*90}ms` })));
+    setTimeout(() => setEmojis([]), 2800);
+  };
+
+  const handleAddSection = () => {
+    if (!newSection.label || !newSection.amount) return;
+    const id = `custom_${Date.now()}`;
+    setCustomSections(p => [...p, { ...newSection, id, amount:parseInt(newSection.amount)||0 }]);
+    setNewSection({ label:"", amount:"", icon:"🏠", color:"#4ECDC4", note:"" });
+    setAddModal(false); setActiveTab(id); setSideOpen(false);
+  };
+  const removeCustomSection = (id) => { setCustomSections(p => p.filter(s => s.id!==id)); if (activeTab===id) setActiveTab("overview"); setCtxMenu(null); };
+
+  const activeBudget = [
+    ...(debtCleared
+      ? baseBudget.filter(b=>b.label!=="Debt Repayment").map(b => {
+          if (b.label==="Savings")       return {...b, amount:getAmount(b.label,35000), note:"Up from ₦15k 🎉"};
+          if (b.label==="Flex / Buffer") return {...b, amount:getAmount(b.label,26000), note:"More breathing room"};
+          if (b.label==="Relationship")  return {...b, amount:getAmount(b.label,15000), note:"You've earned it 💚"};
+          return {...b, amount:getAmount(b.label,b.amount)};
+        })
+      : debtHidden
+        ? baseBudget.filter(b=>b.label!=="Debt Repayment").map(b=>({...b,amount:getAmount(b.label,b.amount)}))
+        : baseBudget.map(b=>({...b,amount:getAmount(b.label,b.amount)}))),
+    ...customSections.map(s=>({...s,amount:getAmount(s.id,s.amount)})),
+  ];
+
+  const hiddenDebtAmount = debtHidden && !debtCleared ? 40000 : 0;
+  const flexAmt = debtCleared ? 26000 : 11000;
+  const paydayDays = daysUntilPayday();
+  const decDays = daysUntilDecember();
+  const savings = 12000;
+  const decTarget = 57000;
+  const savingsPct = Math.min((savings/decTarget)*100,100);
+  const dailyFlex = Math.floor(flexAmt / Math.max(paydayDays,1));
+  const totalBudgeted = activeBudget.reduce((s,b)=>s+b.amount,0);
+  const activeCustom = customSections.find(s=>s.id===activeTab);
+
+  const allNavSections = [
+    ...CORE_SECTIONS,
+    ...customSections.map(s=>({ id:s.id, icon:s.icon, label:s.label, custom:true, color:s.color })),
+  ];
+  const currentLabel = allNavSections.find(s=>s.id===activeTab)?.label || activeTab;
+  const pressureItems = [
+    { label:"Parents & Older Relatives", level:85, color:"#F87171", tip:"Preempt before they ask" },
+    { label:"Siblings & Peers", level:70, color:"#FB923C", tip:"Be boring about money" },
+    { label:"Girlfriend", level:65, color:"#E84393", tip:"Have the budget talk" },
+    ...(!debtCleared && !debtHidden ? [{ label:"App Loan Debt", level:90, color:"#A78BFA", tip:"Negotiate settlements" }] : []),
+    { label:"Substances", level:45, color:"#60A5FA", tip:"Down to ₦10k budget" },
+  ];
+
+  const css = `
+    @keyframes fadeUp  { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
+    @keyframes shimmer { 0%{background-position:-200% center} 100%{background-position:200% center} }
+    @keyframes floatUp { 0%{transform:translateY(0) rotate(0deg);opacity:1} 100%{transform:translateY(-110px) rotate(380deg);opacity:0} }
+    @keyframes popIn   { 0%{transform:scale(0.9);opacity:0} 70%{transform:scale(1.03)} 100%{transform:scale(1);opacity:1} }
+    @keyframes modalIn { from{opacity:0;transform:translateY(30px)} to{opacity:1;transform:translateY(0)} }
+    @keyframes ctxIn   { from{opacity:0;transform:scale(0.95) translateY(-4px)} to{opacity:1;transform:scale(1) translateY(0)} }
+    @keyframes fadeIn  { from{opacity:0} to{opacity:1} }
+    .anim  { animation:fadeUp 0.4s ease both }
+    .pop   { animation:popIn 0.35s ease both }
+    .gold  { background:linear-gradient(90deg,#F5A623,#FFD700,#F5A623);background-size:200%;-webkit-background-clip:text;-webkit-text-fill-color:transparent;animation:shimmer 3s linear infinite }
+    .emoji { position:fixed;font-size:28px;pointer-events:none;animation:floatUp 2s ease forwards;z-index:9999 }
+    .scrl  { max-height:420px;overflow-y:auto;scrollbar-width:thin }
+    .inp   { background:#0A0A0F;border:1px solid #2E2E4E;border-radius:10px;padding:10px 14px;color:#E2E8F0;font-family:'DM Sans',sans-serif;font-size:14px;width:100%;box-sizing:border-box;outline:none }
+    .inp:focus { border-color:#F5A623 }
+    .icongrid { display:grid;grid-template-columns:repeat(10,1fr);gap:6px;margin-top:6px }
+    .iconbtn  { background:#13131A;border:2px solid transparent;border-radius:8px;padding:6px;cursor:pointer;font-size:16px;text-align:center }
+    .iconbtn.sel { border-color:#F5A623;background:#2A1F0E }
+    .clrgrid  { display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin-top:6px }
+    .clrbtn   { width:32px;height:32px;border-radius:8px;border:2px solid transparent;cursor:pointer }
+    .clrbtn.sel { border-color:#fff;transform:scale(1.15) }
+    .navitem  { display:flex;align-items:center;gap:12px;padding:11px 16px;border-radius:12px;cursor:pointer;border:none;background:transparent;width:100%;text-align:left;font-family:'DM Sans',sans-serif;font-size:14px;font-weight:500;color:#64748B;position:relative }
+    .navitem:active { background:#1A1A24 }
+    .navitem.active { background:#1E1E2E;color:#E2E8F0 }
+    .navitem.hidden { opacity:0.3 }
+    .ctx-menu { animation:ctxIn 0.15s ease both }
+    input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button { -webkit-appearance:none }
+    input[type=number] { -moz-appearance:textfield }
+  `;
+
+  const card = (extra={}) => ({ background:"#13131A", border:"1px solid #1E1E2E", borderRadius:16, padding:20, marginBottom:12, ...extra });
+  const label = { fontSize:11, textTransform:"uppercase", letterSpacing:"0.1em", color:"#475569", marginBottom:4 };
+  const badge = (bg,col) => ({ display:"inline-block", padding:"3px 10px", borderRadius:99, fontSize:11, fontWeight:600, background:bg, color:col });
+
+  return (
+    <div style={{ minHeight:"100vh", minHeight:"100dvh", background:"#0A0A0F", fontFamily:"'DM Sans',sans-serif", color:"#E2E8F0", overflowX:"hidden" }}>
+      <style>{css}</style>
+
+      {emojis.map(e => <span key={e.id} className="emoji" style={{ left:e.left, top:e.top, animationDelay:e.delay }}>{e.emoji}</span>)}
+
+      {/* Side overlay */}
+      {sideOpen && <div onClick={()=>setSideOpen(false)} style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.6)", zIndex:100, animation:"fadeIn 0.2s ease" }} />}
+
+      {/* Side drawer */}
+      <div style={{ position:"fixed", top:0, left:0, bottom:0, width:270, background:"#0D0D14", borderRight:"1px solid #1E1E2E", zIndex:101, transform:sideOpen?"translateX(0)":"translateX(-100%)", transition:"transform 0.28s cubic-bezier(0.4,0,0.2,1)", display:"flex", flexDirection:"column", overflowY:"auto" }}>
+        <div style={{ padding:"env(safe-area-inset-top,28px) 20px 16px", borderBottom:"1px solid #1E1E2E" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+            <div>
+              <div style={{ fontSize:10, color:"#475569", letterSpacing:"0.1em", textTransform:"uppercase" }}>HR · Abuja</div>
+              <div style={{ fontFamily:"'Sora',sans-serif", fontSize:16, fontWeight:800, marginTop:2 }}>My <span className="gold">Money</span></div>
+            </div>
+            <button onClick={()=>setSideOpen(false)} style={{ background:"#1E1E2E", border:"none", color:"#64748B", borderRadius:8, width:32, height:32, cursor:"pointer", fontSize:16 }}>✕</button>
+          </div>
+          <div style={{ marginTop:14, padding:"10px 14px", background:"#13131A", borderRadius:10 }}>
+            <div style={{ fontSize:10, color:"#475569", textTransform:"uppercase", letterSpacing:"0.1em" }}>Payday in</div>
+            <div style={{ fontFamily:"'Sora',sans-serif", fontSize:20, fontWeight:800, color:"#F5A623" }}>{paydayDays} days</div>
+          </div>
+        </div>
+        <div style={{ padding:"12px", flex:1 }}>
+          <div style={{ fontSize:10, color:"#475569", textTransform:"uppercase", letterSpacing:"0.1em", padding:"4px 8px 8px" }}>Sections</div>
+          {allNavSections.map(sec => {
+            const isDebt = sec.id === "debt";
+            const isHidden = isDebt && debtHidden && !debtCleared;
+            const isActive = activeTab === sec.id;
+            return (
+              <div key={sec.id} style={{ position:"relative" }}>
+                <button className={`navitem ${isActive&&!isHidden?"active":""} ${isHidden?"hidden":""}`}
+                  onClick={()=>{ if(isHidden) return; setActiveTab(sec.id); setSideOpen(false); }}
+                  onContextMenu={isDebt||sec.custom?(e)=>{ e.preventDefault(); setCtxMenu({x:e.clientX,y:e.clientY,type:isDebt?"debt":"custom",sectionId:sec.id}); }:undefined}>
+                  <span style={{ fontSize:18, flexShrink:0 }}>{sec.icon}</span>
+                  <span style={{ flex:1 }}>{sec.label}</span>
+                  {isHidden && <span style={{ fontSize:10, color:"#2E2E4E", border:"1px dashed #2E2E4E", padding:"2px 6px", borderRadius:99 }}>hidden</span>}
+                  {isDebt && !debtCleared && !debtHidden && <span style={{ fontSize:10, color:"#F87171", background:"#2A0E0E", padding:"2px 6px", borderRadius:99 }}>⚠️</span>}
+                  {isDebt && debtCleared && <span style={{ fontSize:10, color:"#34D399", background:"#1E3A2E", padding:"2px 6px", borderRadius:99 }}>✅</span>}
+                  {isActive && !isHidden && <div style={{ position:"absolute", left:0, top:"20%", bottom:"20%", width:3, background:"#F5A623", borderRadius:"0 99px 99px 0" }} />}
+                  {sec.custom && <div style={{ width:8, height:8, borderRadius:"50%", background:sec.color, flexShrink:0 }} />}
+                </button>
+              </div>
+            );
+          })}
+          <button className="navitem" onClick={()=>{ setAddModal(true); setSideOpen(false); }} style={{ marginTop:4, border:"1px dashed #2E2E4E", color:"#475569" }}>
+            <span style={{ fontSize:18 }}>＋</span><span>Add Section</span>
+          </button>
+        </div>
+        <div style={{ padding:"16px 20px", borderTop:"1px solid #1E1E2E" }}>
+          <div style={{ fontSize:12, color:"#475569", lineHeight:1.5 }}>
+            {debtCleared ? <span style={{ color:"#34D399" }}>✅ Debt cleared — budget upgraded</span>
+              : debtHidden ? <span style={{ color:"#F5A623" }}>🙈 Debt hidden — ₦40k back to gross</span>
+              : <span>💡 Long-press <strong style={{ color:"#94A3B8" }}>Debt</strong> for options</span>}
+          </div>
+        </div>
+      </div>
+
+      {/* Context menu */}
+      {ctxMenu && (
+        <div className="ctx-menu" onClick={e=>e.stopPropagation()} style={{ position:"fixed", left:Math.min(ctxMenu.x,window.innerWidth-220), top:ctxMenu.y, background:"#13131A", border:"1px solid #2E2E4E", borderRadius:12, padding:6, zIndex:9999, minWidth:210, boxShadow:"0 12px 40px rgba(0,0,0,0.7)" }}>
+          <div style={{ padding:"5px 10px 3px", fontSize:10, color:"#475569", textTransform:"uppercase", letterSpacing:"0.1em" }}>{ctxMenu.type==="debt"?"Debt Options":"Section Options"}</div>
+          {ctxMenu.type==="debt" && <>
+            {!debtHidden
+              ? <button onClick={handleHideDebt} style={{ display:"flex", alignItems:"center", gap:10, width:"100%", background:"transparent", border:"none", color:"#94A3B8", padding:"10px 12px", borderRadius:8, cursor:"pointer", fontFamily:"'DM Sans',sans-serif", fontSize:13 }}>🙈 Hide section</button>
+              : <button onClick={handleUnhideDebt} style={{ display:"flex", alignItems:"center", gap:10, width:"100%", background:"transparent", border:"none", color:"#94A3B8", padding:"10px 12px", borderRadius:8, cursor:"pointer", fontFamily:"'DM Sans',sans-serif", fontSize:13 }}>👁️ Unhide section</button>}
+            <div style={{ height:1, background:"#1E1E2E", margin:"4px 8px" }} />
+            <button onClick={()=>{ setCtxMenu(null); setConfirmOpen(true); }} style={{ display:"flex", alignItems:"center", gap:10, width:"100%", background:"transparent", border:"none", color:"#34D399", fontWeight:600, padding:"10px 12px", borderRadius:8, cursor:"pointer", fontFamily:"'DM Sans',sans-serif", fontSize:13 }}>✅ Mark debt as cleared</button>
+          </>}
+          {ctxMenu.type==="custom" && <button onClick={()=>removeCustomSection(ctxMenu.sectionId)} style={{ display:"flex", alignItems:"center", gap:10, width:"100%", background:"transparent", border:"none", color:"#F87171", fontWeight:600, padding:"10px 12px", borderRadius:8, cursor:"pointer", fontFamily:"'DM Sans',sans-serif", fontSize:13 }}>🗑️ Remove section</button>}
+        </div>
+      )}
+
+      {/* Confirm modal */}
+      {confirmOpen && (
+        <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.8)", zIndex:9998, display:"flex", alignItems:"center", justifyContent:"center", padding:20 }} onClick={()=>setConfirmOpen(false)}>
+          <div className="pop" onClick={e=>e.stopPropagation()} style={{ background:"#13131A", border:"1px solid #34D39966", borderRadius:20, padding:28, maxWidth:360, width:"100%" }}>
+            <div style={{ fontSize:36, textAlign:"center", marginBottom:12 }}>🎉</div>
+            <div style={{ fontFamily:"'Sora',sans-serif", fontSize:18, fontWeight:800, color:"#34D399", marginBottom:8, textAlign:"center" }}>Are you sure?</div>
+            <div style={{ fontSize:13, color:"#94A3B8", lineHeight:1.7, marginBottom:20, textAlign:"center" }}>Removes Debt section. Redistributes ₦40k — savings→₦35k, flex→₦26k, relationship→₦15k.</div>
+            <div style={{ display:"flex", gap:10 }}>
+              <button onClick={handleClearDebt} style={{ flex:1, background:"#34D399", color:"#0A0A0F", border:"none", borderRadius:12, padding:13, fontSize:14, fontWeight:700, cursor:"pointer", fontFamily:"'DM Sans',sans-serif" }}>Yes! 💪</button>
+              <button onClick={()=>setConfirmOpen(false)} style={{ flex:1, background:"transparent", color:"#64748B", border:"1px solid #1E1E2E", borderRadius:12, padding:13, fontSize:14, cursor:"pointer", fontFamily:"'DM Sans',sans-serif" }}>Not yet</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add section sheet */}
+      {addModal && (
+        <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.85)", zIndex:9998, display:"flex", alignItems:"flex-end", justifyContent:"center" }} onClick={()=>setAddModal(false)}>
+          <div style={{ background:"#13131A", border:"1px solid #2E2E4E", borderRadius:"20px 20px 0 0", padding:28, width:"100%", maxWidth:480, paddingBottom:36, animation:"modalIn 0.3s ease both", maxHeight:"90vh", overflowY:"auto" }} onClick={e=>e.stopPropagation()}>
+            <div style={{ width:36, height:4, background:"#2E2E4E", borderRadius:99, margin:"0 auto 20px" }} />
+            <div style={{ fontFamily:"'Sora',sans-serif", fontSize:17, fontWeight:800, marginBottom:20 }}>Add New Section</div>
+            {[["Section Name","text","e.g. Gym, Side hustle...","label"],["Monthly Amount (₦)","number","e.g. 20000","amount"],["Note (optional)","text","Short description...","note"]].map(([lbl,type,ph,key]) => (
+              <div key={key} style={{ marginBottom:14 }}>
+                <div style={{ fontSize:11, color:"#475569", textTransform:"uppercase", letterSpacing:"0.1em", marginBottom:6 }}>{lbl}</div>
+                <input className="inp" type={type} placeholder={ph} value={newSection[key]} onChange={e=>setNewSection(p=>({...p,[key]:e.target.value}))} />
+              </div>
+            ))}
+            <div style={{ marginBottom:14 }}>
+              <div style={{ fontSize:11, color:"#475569", textTransform:"uppercase", letterSpacing:"0.1em", marginBottom:2 }}>Pick an Icon</div>
+              <div className="icongrid">{ICON_OPTIONS.map(ic=><button key={ic} className={`iconbtn ${newSection.icon===ic?"sel":""}`} onClick={()=>setNewSection(p=>({...p,icon:ic}))}>{ic}</button>)}</div>
+            </div>
+            <div style={{ marginBottom:24 }}>
+              <div style={{ fontSize:11, color:"#475569", textTransform:"uppercase", letterSpacing:"0.1em", marginBottom:2 }}>Pick a Color</div>
+              <div className="clrgrid">{COLOR_OPTIONS.map(c=><button key={c} className={`clrbtn ${newSection.color===c?"sel":""}`} style={{ background:c }} onClick={()=>setNewSection(p=>({...p,color:c}))} />)}</div>
+            </div>
+            <button onClick={handleAddSection} style={{ width:"100%", background:newSection.label&&newSection.amount?"#F5A623":"#2A2A3A", color:newSection.label&&newSection.amount?"#0A0A0F":"#475569", border:"none", borderRadius:14, padding:14, fontSize:15, fontWeight:700, cursor:newSection.label&&newSection.amount?"pointer":"not-allowed", fontFamily:"'DM Sans',sans-serif" }}>
+              {newSection.icon} Add "{newSection.label||"Section"}"
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Debt cleared banner */}
+      {debtCleared && <div style={{ background:"linear-gradient(90deg,#1E3A2E,#0A2A1E)", borderBottom:"1px solid #34D39933", padding:"10px 24px", textAlign:"center", fontSize:13, color:"#34D399", fontWeight:600 }}>🎉 DEBT CLEARED — ₦40,000 redistributed</div>}
+
+      {/* Top bar */}
+      <div style={{ background:"#0D0D14", borderBottom:"1px solid #1E1E2E", padding:"16px 20px", display:"flex", alignItems:"center", gap:14, position:"sticky", top:0, zIndex:50 }}>
+        <button onClick={()=>setSideOpen(true)} style={{ background:"none", border:"none", cursor:"pointer", padding:"6px", display:"flex", flexDirection:"column", gap:5 }}>
+          {[0,1,2].map(i=><div key={i} style={{ width:22, height:2, background:"#94A3B8", borderRadius:99 }} />)}
+        </button>
+        <div style={{ flex:1 }}>
+          <div style={{ fontSize:10, color:"#475569", letterSpacing:"0.1em", textTransform:"uppercase" }}>HR Professional · Abuja</div>
+          <div style={{ fontFamily:"'Sora',sans-serif", fontSize:16, fontWeight:800 }}><span className="gold">{currentLabel}</span></div>
+        </div>
+        <div style={{ textAlign:"right" }}>
+          <div style={{ fontSize:10, color:"#475569" }}>Payday in</div>
+          <div style={{ fontFamily:"'Sora',sans-serif", fontSize:18, fontWeight:800, color:"#F5A623" }}>{paydayDays}d</div>
+        </div>
+      </div>
+
+      {/* Body */}
+      <div style={{ maxWidth:480, margin:"0 auto", padding:"20px 16px 40px" }}>
+
+        {/* OVERVIEW */}
+        {activeTab==="overview" && <div>
+          <div className="anim" style={{ ...card(), background:"linear-gradient(135deg,#13131A,#1A1A2E)" }}>
+            <div style={label}>Monthly Take-Home</div>
+            <div style={{ fontFamily:"'Sora',sans-serif", fontSize:28, fontWeight:800 }} className="gold">₦163,000</div>
+            <div style={{ marginTop:12, display:"flex", gap:8, flexWrap:"wrap" }}>
+              <span style={badge("#1E3A2E","#34D399")}>Fidelity Bank</span>
+              <span style={badge("#2A1F0E","#F5A623")}>25th Monthly</span>
+              {debtCleared && <span style={badge("#1E3A2E","#34D399")}>Debt Free ✅</span>}
+              {debtHidden && !debtCleared && <span style={badge("#1E1E2E","#94A3B8")}>🙈 Debt Hidden</span>}
+            </div>
+          </div>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:12 }}>
+            <div className="anim" style={{ ...card({marginBottom:0}), animationDelay:"80ms" }}>
+              <div style={label}>Daily Flex</div>
+              <div style={{ fontFamily:"'Sora',sans-serif", fontSize:22, fontWeight:800, color:"#4ECDC4" }}>₦{dailyFlex.toLocaleString()}</div>
+              <div style={{ fontSize:12, color:debtCleared?"#34D399":debtHidden?"#F5A623":"#475569", marginTop:4 }}>{debtCleared?"↑ improved!":debtHidden?"debt hidden":"from flex buffer"}</div>
+            </div>
+            <div className="anim" style={{ ...card({marginBottom:0}), animationDelay:"120ms" }}>
+              <div style={label}>Saved (Sister)</div>
+              <div style={{ fontFamily:"'Sora',sans-serif", fontSize:22, fontWeight:800, color:"#34D399" }}>₦{savings.toLocaleString()}</div>
+              <div style={{ fontSize:12, color:"#475569", marginTop:4 }}>Since January 🔥</div>
+            </div>
+          </div>
+          {debtHidden && !debtCleared && <div className="pop" style={{ ...card(), background:"#2A1F0E22", borderColor:"#F5A62333" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"#F5A623", marginBottom:12 }}>🙈 DEBT HIDDEN — ₦40,000 BACK TO GROSS</div>
+            <div style={{ fontSize:13, color:"#94A3B8", lineHeight:1.6, marginBottom:14 }}>₦40k sits unallocated in your gross until you unhide or clear the debt.</div>
+            <div style={{ height:8, background:"#1E1E2E", borderRadius:99, overflow:"hidden", marginBottom:8 }}>
+              <div style={{ height:"100%", borderRadius:99, background:"linear-gradient(90deg,#F5A623,#FB923C)", width:loaded?"100%":"0%", transition:"width 1s ease" }} />
+            </div>
+            <div style={{ display:"flex", justifyContent:"space-between", marginBottom:12 }}>
+              <span style={{ fontSize:12, color:"#475569" }}>Budgeted without debt</span>
+              <span style={{ fontSize:12, fontWeight:600, color:"#F5A623" }}>₦{(SALARY-hiddenDebtAmount).toLocaleString()} / ₦{SALARY.toLocaleString()}</span>
+            </div>
+            <div style={{ display:"flex", gap:8 }}>
+              <button onClick={handleUnhideDebt} style={{ flex:1, background:"transparent", border:"1px solid #2E2E4E", borderRadius:10, padding:"9px", fontSize:12, color:"#94A3B8", cursor:"pointer", fontFamily:"'DM Sans',sans-serif" }}>👁️ Unhide</button>
+              <button onClick={()=>setConfirmOpen(true)} style={{ flex:1, background:"#1E3A2E", border:"none", borderRadius:10, padding:"9px", fontSize:12, color:"#34D399", fontWeight:600, cursor:"pointer", fontFamily:"'DM Sans',sans-serif" }}>✅ Mark Cleared</button>
+            </div>
+          </div>}
+          {debtCleared && <div className="pop" style={{ ...card(), background:"#1E3A2E11", borderColor:"#34D39933" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"#34D399", marginBottom:12 }}>💰 ₦40K FREED — NEW ALLOCATION</div>
+            {[["Savings","₦15k","₦35k"],["Flex / Buffer","₦11k","₦26k"],["Relationship","₦10k","₦15k"]].map(([l,f,t],i)=>(
+              <div key={i} style={{ display:"flex", justifyContent:"space-between", marginBottom:8 }}>
+                <span style={{ fontSize:13 }}>{l}</span>
+                <div style={{ display:"flex", gap:8, alignItems:"center" }}>
+                  <span style={{ fontSize:12, color:"#475569", textDecoration:"line-through" }}>{f}</span>
+                  <span style={{ fontSize:13, fontWeight:700, color:"#34D399" }}>{t}</span>
+                </div>
+              </div>
+            ))}
+          </div>}
+          <div className="anim" style={{ ...card(), animationDelay:"160ms" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"#94A3B8", marginBottom:16 }}>YOUR PRESSURE MAP</div>
+            {pressureItems.map((p,i)=>(
+              <div key={i} style={{ marginBottom:14 }}>
+                <div style={{ display:"flex", justifyContent:"space-between", marginBottom:6 }}>
+                  <span style={{ fontSize:13 }}>{p.label}</span>
+                  <span style={{ fontSize:11, color:"#475569" }}>{p.tip}</span>
+                </div>
+                <div style={{ height:6, background:"#1E1E2E", borderRadius:99, overflow:"hidden" }}>
+                  <div style={{ height:"100%", borderRadius:99, background:p.color, width:loaded?`${p.level}%`:"0%", transition:"width 1s ease" }} />
+                </div>
+              </div>
+            ))}
+            {debtCleared && <div style={{ marginTop:8, padding:"8px 12px", background:"#1E3A2E33", borderRadius:8, fontSize:12, color:"#34D399" }}>✅ App Loan Debt removed</div>}
+            {debtHidden && !debtCleared && <div style={{ marginTop:8, padding:"8px 12px", background:"#2A1F0E33", borderRadius:8, fontSize:12, color:"#F5A623" }}>🙈 App Loan Debt hidden</div>}
+          </div>
+          <div className="anim" style={{ ...card(), animationDelay:"200ms" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"#94A3B8", marginBottom:16 }}>THIS WEEK'S ACTIONS</div>
+            {[
+              { task:"Download Piggyvest", urgent:true },
+              { task:"Create 'December Fund' Safelock", urgent:true },
+              { task:"Open all loan apps — check balances", urgent:!debtCleared, done:debtCleared },
+              { task:"Have the talk with girlfriend" },
+              { task:"Preempt parents about tight month" },
+              { task:"Track every spend for 7 days" },
+            ].map((item,i)=>(
+              <div key={i} style={{ display:"flex", alignItems:"center", gap:12, padding:"10px 0", borderBottom:i<5?"1px solid #1E1E2E":"none" }}>
+                <div style={{ width:20, height:20, borderRadius:6, border:`2px solid ${item.done?"#34D399":"#2E2E4E"}`, background:item.done?"#34D399":"transparent", flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center", fontSize:12 }}>{item.done&&"✓"}</div>
+                <span style={{ fontSize:14, flex:1 }}>{item.task}</span>
+                {item.urgent && <span style={badge("#2A1F0E","#F5A623")}>Now</span>}
+              </div>
+            ))}
+          </div>
+        </div>}
+
+        {/* BUDGET */}
+        {activeTab==="budget" && <div>
+          <div className="anim" style={card()}>
+            <div style={{ display:"flex", justifyContent:"space-between", marginBottom:4 }}>
+              <div style={label}>Total Budgeted</div>
+              <div style={label}>Salary</div>
+            </div>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline" }}>
+              <div style={{ fontFamily:"'Sora',sans-serif", fontSize:22, fontWeight:800, color:"#F5A623" }}>₦{totalBudgeted.toLocaleString()}</div>
+              <div style={{ fontFamily:"'Sora',sans-serif", fontSize:18, color:"#34D399" }}>₦163,000</div>
+            </div>
+            <div style={{ height:8, background:"#1E1E2E", borderRadius:99, overflow:"hidden", marginTop:12 }}>
+              <div style={{ height:"100%", borderRadius:99, background:"linear-gradient(90deg,#F5A623,#FFD700)", width:loaded?`${Math.min((totalBudgeted/SALARY)*100,100)}%`:"0%", transition:"width 1s ease" }} />
+            </div>
+            <div style={{ fontSize:12, color:totalBudgeted>SALARY?"#F87171":"#475569", marginTop:8 }}>
+              {totalBudgeted>SALARY?`⚠️ ₦${(totalBudgeted-SALARY).toLocaleString()} over budget`:"Move savings & fixed costs FIRST on the 25th"}
+            </div>
+            {hiddenDebtAmount>0 && <div style={{ marginTop:10, padding:"8px 12px", background:"#2A1F0E33", borderRadius:8, fontSize:12, color:"#F5A623" }}>🙈 ₦{hiddenDebtAmount.toLocaleString()} debt allocation unbudgeted</div>}
+          </div>
+          <div className="scrl">
+            {activeBudget.map((item,i)=>{
+              const itemKey = item.id || item.label;
+              const isExpanded = expandedItem === itemKey;
+              const defaultBase = baseBudget.find(b=>b.label===item.label);
+              const defaultAmt = debtCleared
+                ? (item.label==="Savings"?35000:item.label==="Flex / Buffer"?26000:item.label==="Relationship"?15000:defaultBase?.amount||item.amount)
+                : defaultBase?.amount || item.amount;
+              const isModified = budgetOverrides[itemKey] !== undefined;
+              const steps = [500,1000,2000,5000,10000];
+              return (
+                <div key={i} className="anim" style={{ background:"#13131A", border:`1px solid ${isExpanded?item.color+"55":"#1E1E2E"}`, borderRadius:16, padding:16, marginBottom:10, animationDelay:`${i*40}ms`, transition:"border-color 0.2s" }}>
+                  <div style={{ display:"flex", alignItems:"center", gap:12, cursor:"pointer" }} onClick={()=>setExpandedItem(isExpanded?null:itemKey)}>
+                    <div style={{ width:42, height:42, borderRadius:12, background:`${item.color}22`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:20, flexShrink:0 }}>{item.icon}</div>
+                    <div style={{ flex:1 }}>
+                      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+                        <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+                          <span style={{ fontSize:14, fontWeight:600 }}>{item.label}</span>
+                          {isModified && <span style={{ fontSize:10, color:item.color, background:`${item.color}22`, padding:"2px 6px", borderRadius:99, fontWeight:600 }}>edited</span>}
+                        </div>
+                        <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+                          <span style={{ fontFamily:"'Sora',sans-serif", fontSize:15, fontWeight:700, color:item.color }}>₦{item.amount.toLocaleString()}</span>
+                          <span style={{ fontSize:12, color:"#475569", display:"inline-block", transform:isExpanded?"rotate(180deg)":"rotate(0deg)", transition:"transform 0.2s" }}>▾</span>
+                        </div>
+                      </div>
+                      <div style={{ fontSize:11, color:"#475569", marginTop:2 }}>{item.note}</div>
+                      <div style={{ height:5, background:"#1E1E2E", borderRadius:99, overflow:"hidden", marginTop:8 }}>
+                        <div style={{ height:"100%", borderRadius:99, background:item.color, width:loaded?`${Math.min((item.amount/SALARY)*100,100)}%`:"0%", transition:"width 0.4s ease" }} />
+                      </div>
+                    </div>
+                  </div>
+                  {isExpanded && <div style={{ marginTop:14, paddingTop:14, borderTop:`1px solid ${item.color}33` }}>
+                    <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:14 }}>
+                      <button onClick={()=>adjustAmount(itemKey,-1000,defaultAmt)} style={{ width:48, height:48, borderRadius:12, background:"#0A0A0F", border:`1px solid ${item.color}44`, color:item.color, fontSize:26, cursor:"pointer", fontWeight:700 }}>−</button>
+                      <div style={{ textAlign:"center" }}>
+                        <input type="number" value={item.amount} onChange={e=>{ const v=parseInt(e.target.value)||0; setBudgetOverrides(p=>({...p,[itemKey]:v})); }} style={{ background:"transparent", border:"none", outline:"none", fontFamily:"'Sora',sans-serif", fontSize:26, fontWeight:800, color:item.color, textAlign:"center", width:160 }} />
+                        <div style={{ fontSize:11, color:"#475569" }}>{((item.amount/SALARY)*100).toFixed(1)}% of salary</div>
+                      </div>
+                      <button onClick={()=>adjustAmount(itemKey,1000,defaultAmt)} style={{ width:48, height:48, borderRadius:12, background:"#0A0A0F", border:`1px solid ${item.color}44`, color:item.color, fontSize:26, cursor:"pointer", fontWeight:700 }}>+</button>
+                    </div>
+                    <div style={{ display:"flex", gap:6, marginBottom:12, flexWrap:"wrap" }}>
+                      {steps.map(step=>(
+                        <div key={step} style={{ display:"flex", gap:4 }}>
+                          <button onClick={()=>adjustAmount(itemKey,-step,defaultAmt)} style={{ padding:"6px 10px", borderRadius:7, background:"#0A0A0F", border:"1px solid #2E2E4E", color:"#F87171", fontSize:11, cursor:"pointer", fontFamily:"'DM Sans',sans-serif" }}>-{step/1000}k</button>
+                          <button onClick={()=>adjustAmount(itemKey,step,defaultAmt)} style={{ padding:"6px 10px", borderRadius:7, background:"#0A0A0F", border:"1px solid #2E2E4E", color:"#34D399", fontSize:11, cursor:"pointer", fontFamily:"'DM Sans',sans-serif" }}>+{step/1000}k</button>
+                        </div>
+                      ))}
+                    </div>
+                    {isModified && <button onClick={()=>resetAmount(itemKey)} style={{ width:"100%", background:"transparent", border:"1px dashed #2E2E4E", borderRadius:9, padding:"8px", fontSize:12, color:"#475569", cursor:"pointer", fontFamily:"'DM Sans',sans-serif" }}>↺ Reset to default (₦{defaultAmt.toLocaleString()})</button>}
+                  </div>}
+                </div>
+              );
+            })}
+          </div>
+          <div className="anim" style={{ ...card(), background:"#2A1F0E22", borderColor:"#F5A62333", marginTop:4, animationDelay:"400ms" }}>
+            <div style={{ fontSize:12, color:"#F5A623", fontWeight:600, marginBottom:6 }}>⚡ PAYDAY RULE</div>
+            <div style={{ fontSize:13, color:"#94A3B8", lineHeight:1.6 }}>First 48 hours after the 25th — spend nothing beyond auto-transfers.</div>
+          </div>
+        </div>}
+
+        {/* DEBT */}
+        {activeTab==="debt" && !debtCleared && <div>
+          <div className="anim" style={{ ...card(), background:"#1A0E0E", borderColor:"#F8717133" }}>
+            <div style={label}>Total App Loan Debt</div>
+            <div style={{ fontFamily:"'Sora',sans-serif", fontSize:32, fontWeight:800, color:"#F87171" }}>₦400,000</div>
+            <div style={{ marginTop:8 }}><span style={badge("#2A0E0E","#F87171")}>⚠️ Overdue · 1+ year</span></div>
+            <div style={{ marginTop:14, padding:"10px 14px", background:"#0A0A0F", borderRadius:10, fontSize:12, color:"#64748B" }}>💡 Open side menu → long-press <strong style={{ color:"#94A3B8" }}>Debt</strong> for options</div>
+          </div>
+          <div className="anim" style={{ ...card(), animationDelay:"80ms" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"#94A3B8", marginBottom:16 }}>REPAYMENT PROJECTION</div>
+            {[{label:"At ₦40k/month",months:10,color:"#34D399"},{label:"At ₦25k/month",months:16,color:"#F5A623"},{label:"At ₦10k/month",months:40,color:"#F87171"}].map((p,i)=>(
+              <div key={i} style={{ marginBottom:16 }}>
+                <div style={{ display:"flex", justifyContent:"space-between", marginBottom:6 }}>
+                  <span style={{ fontSize:13 }}>{p.label}</span>
+                  <span style={{ fontSize:13, color:p.color, fontWeight:600 }}>{p.months} months</span>
+                </div>
+                <div style={{ height:6, background:"#1E1E2E", borderRadius:99, overflow:"hidden" }}>
+                  <div style={{ height:"100%", borderRadius:99, background:p.color, width:loaded?`${Math.min((10/p.months)*100,100)}%`:"0%", transition:"width 1s ease" }} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="anim" style={{ ...card(), animationDelay:"160ms" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"#94A3B8", marginBottom:12 }}>NEGOTIATION SCRIPT</div>
+            <div style={{ background:"#0A0A0F", borderRadius:12, padding:16, borderLeft:"3px solid #F5A623", fontSize:13, lineHeight:1.7, color:"#94A3B8", fontStyle:"italic" }}>"I want to settle this debt. I can't pay the full amount but I can make a payment arrangement. What's your best settlement offer?"</div>
+          </div>
+        </div>}
+
+        {/* DECEMBER */}
+        {activeTab==="december" && <div>
+          <div className="anim" style={{ ...card(), background:"linear-gradient(135deg,#13131A,#1A1A2E)", textAlign:"center", padding:32 }}>
+            <div style={{ fontSize:40, marginBottom:8 }}>🎄</div>
+            <div style={label}>Days Until December</div>
+            <div style={{ fontFamily:"'Sora',sans-serif", fontSize:60, fontWeight:800, lineHeight:1 }} className="gold">{decDays}</div>
+            <div style={{ fontSize:13, color:"#475569", marginTop:10 }}>Detty December starts then. Be ready.</div>
+          </div>
+          <div className="anim" style={{ ...card(), animationDelay:"80ms" }}>
+            <div style={{ display:"flex", justifyContent:"space-between", marginBottom:16 }}>
+              <div><div style={label}>December Fund</div><div style={{ fontFamily:"'Sora',sans-serif", fontSize:28, fontWeight:800, color:"#34D399" }}>₦{savings.toLocaleString()}</div></div>
+              <div style={{ textAlign:"right" }}><div style={label}>Target</div><div style={{ fontFamily:"'Sora',sans-serif", fontSize:28, fontWeight:800, color:"#F5A623" }}>₦57,000</div></div>
+            </div>
+            <div style={{ height:12, background:"#1E1E2E", borderRadius:99, overflow:"hidden" }}>
+              <div style={{ height:"100%", borderRadius:99, background:"linear-gradient(90deg,#34D399,#F5A623)", width:loaded?`${savingsPct}%`:"0%", transition:"width 1.2s ease" }} />
+            </div>
+            <div style={{ fontSize:12, color:"#475569", marginTop:8 }}>{savingsPct.toFixed(0)}% · ₦{(decTarget-savings).toLocaleString()} to go</div>
+          </div>
+          <div className="anim" style={{ ...card(), animationDelay:"120ms" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"#94A3B8", marginBottom:16 }}>SAVINGS TIMELINE</div>
+            {[{m:"Jan–now",a:12000,done:true},{m:"March",a:17000},{m:"April",a:22000},{m:"May",a:27000},{m:"June",a:32000},{m:"July",a:37000},{m:"August",a:42000},{m:"September",a:47000},{m:"October",a:52000},{m:"November",a:57000},{m:"🎄 December",a:57000,target:true}].map((item,i)=>(
+              <div key={i} style={{ display:"flex", alignItems:"center", gap:12, padding:"10px 0", borderBottom:i<10?"1px solid #1E1E2E":"none", opacity:item.done?1:0.65 }}>
+                <div style={{ width:8, height:8, borderRadius:"50%", flexShrink:0, background:item.done?"#34D399":item.target?"#F5A623":"#2E2E4E" }} />
+                <span style={{ fontSize:13, flex:1 }}>{item.m}</span>
+                <span style={{ fontFamily:"'Sora',sans-serif", fontSize:13, fontWeight:700, color:item.done?"#34D399":item.target?"#F5A623":"#475569" }}>₦{item.a.toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </div>}
+
+        {/* CUSTOM SECTION */}
+        {activeCustom && <div>
+          <div className="anim" style={{ ...card(), background:`${activeCustom.color}11`, borderColor:`${activeCustom.color}33`, textAlign:"center", padding:28 }}>
+            <div style={{ fontSize:48, marginBottom:8 }}>{activeCustom.icon}</div>
+            <div style={{ fontFamily:"'Sora',sans-serif", fontSize:22, fontWeight:800 }}>{activeCustom.label}</div>
+            {activeCustom.note && <div style={{ fontSize:13, color:"#64748B", marginTop:6 }}>{activeCustom.note}</div>}
+            <div style={{ fontFamily:"'Sora',sans-serif", fontSize:36, fontWeight:800, color:activeCustom.color, marginTop:16 }}>₦{parseInt(activeCustom.amount).toLocaleString()}</div>
+            <div style={{ fontSize:12, color:"#475569", marginTop:4 }}>per month</div>
+          </div>
+          <div className="anim" style={{ ...card(), animationDelay:"80ms" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"#94A3B8", marginBottom:12 }}>AS % OF SALARY</div>
+            <div style={{ height:10, background:"#1E1E2E", borderRadius:99, overflow:"hidden" }}>
+              <div style={{ height:"100%", borderRadius:99, background:activeCustom.color, width:loaded?`${Math.min((activeCustom.amount/SALARY)*100,100)}%`:"0%", transition:"width 1s ease" }} />
+            </div>
+            <div style={{ fontSize:13, color:"#94A3B8", marginTop:8 }}>{((activeCustom.amount/SALARY)*100).toFixed(1)}% of ₦163,000</div>
+          </div>
+          <button onClick={()=>removeCustomSection(activeCustom.id)} style={{ width:"100%", background:"transparent", border:"1px dashed #F8717144", borderRadius:12, padding:14, color:"#F87171", fontSize:13, cursor:"pointer", fontFamily:"'DM Sans',sans-serif" }}>🗑️ Remove this section</button>
+        </div>}
+
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
